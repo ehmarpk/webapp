@@ -11,6 +11,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceError;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.*;
 import android.text.InputType;
 import android.net.Uri;
@@ -61,6 +62,22 @@ public class MainActivity extends Activity {
     }
     private void initLayout(String title) {
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.WHITE);
+        // Keep all app controls below the status bar and above the navigation bar.
+        // Android 15 enforces edge-to-edge for target SDK 35 apps.
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top, bottom, left, right;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                top = bars.top; bottom = bars.bottom; left = bars.left; right = bars.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            view.setPadding(left, top, right, bottom);
+            return insets;
+        });
         toolbar = new LinearLayout(this); toolbar.setOrientation(LinearLayout.HORIZONTAL); toolbar.setPadding(6,2,6,2);
         TextView label = new TextView(this); label.setText(title); label.setTextSize(16); label.setTextColor(Color.BLACK);
         toolbar.addView(label, new LinearLayout.LayoutParams(0,-2,1));

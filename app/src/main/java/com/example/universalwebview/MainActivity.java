@@ -27,6 +27,11 @@ import java.util.ArrayList;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebResourceResponse;
+import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
+import android.webkit.WebSettings;
+import android.webkit.SslErrorHandler;
+import android.net.http.SslError;
 
 public class MainActivity extends Activity {
     private static final String ALIAS = "webview_key_storage";
@@ -41,6 +46,7 @@ public class MainActivity extends Activity {
     private Runnable timeoutTask;
     private static final long TIMEOUT_MS = 12000;
     private TextView status;
+    private String diagnostic = "";
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -55,13 +61,13 @@ public class MainActivity extends Activity {
     }
     private void initLayout(String title) {
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.WHITE);
-        toolbar = new LinearLayout(this); toolbar.setOrientation(LinearLayout.HORIZONTAL); toolbar.setPadding(12,12,12,12);
-        TextView label = new TextView(this); label.setText(title); label.setTextSize(20); label.setTextColor(Color.BLACK);
+        toolbar = new LinearLayout(this); toolbar.setOrientation(LinearLayout.HORIZONTAL); toolbar.setPadding(6,2,6,2);
+        TextView label = new TextView(this); label.setText(title); label.setTextSize(16); label.setTextColor(Color.BLACK);
         toolbar.addView(label, new LinearLayout.LayoutParams(0,-2,1));
         root.addView(toolbar); setContentView(root);
     }
     private Button button(String text, Runnable action) {
-        Button b = new Button(this); b.setText(text); b.setOnClickListener(v -> action.run()); return b;
+        Button b = new Button(this); b.setText(text); b.setTextSize(12); b.setAllCaps(false); b.setMinimumHeight(0); b.setMinHeight(0); b.setOnClickListener(v -> action.run()); return b;
     }
     private boolean valid(String s) {
         try { Uri u = Uri.parse(s); return "https".equalsIgnoreCase(u.getScheme()) && u.getHost()!=null && !u.getHost().isEmpty() && u.getUserInfo()==null; }
@@ -112,13 +118,26 @@ public class MainActivity extends Activity {
         initLayout("Universal WebView");
         toolbar.addView(button("Refresh", () -> { if(web!=null) startAttempts(); }));
         toolbar.addView(button("Settings", this::showSettings));
-        status = new TextView(this); status.setText("Connecting..."); status.setPadding(12,4,12,4); root.addView(status);
+        status = new TextView(this); status.setText("Connecting..."); status.setTextSize(12); status.setPadding(8,3,8,3); root.addView(status);
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setDatabaseEnabled(true);
+        web.getSettings().setUseWideViewPort(true);
+        web.getSettings().setLoadWithOverviewMode(true);
+        web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onConsoleMessage(ConsoleMessage message) {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    diagnostic = "Page script error: " + message.message();
+                    if (status != null && attemptDone) status.setText(diagnostic);
+                }
+                return true;
+            }
             @Override public void onProgressChanged(WebView view,int progress) {
                 if(status!=null && !attemptDone) status.setText("Trying server " + (activeIndex+1) + ": " + progress + "%");
             }
@@ -129,16 +148,32 @@ public class MainActivity extends Activity {
                 return !"https".equalsIgnoreCase(u.getScheme()) || !home.getHost().equalsIgnoreCase(u.getHost());
             }
             @Override public void onPageFinished(WebView view,String url) {
-                if (!attemptDone && activeIndex>=0 && url.startsWith(site)) {
+                if (!attemptDone && activeIndex>=0 && Uri.parse(url).getHost() != null && Uri.parse(url).getHost().equalsIgnoreCase(Uri.parse(site).getHost())) {
                     attemptDone=true; cancelTimeout();
-                    if(status!=null) status.setText("Connected: server " + (activeIndex+1));
+                    if(status!=null) status.setText("Page loaded from server " + (activeIndex+1));
+                      view.evaluateJavascript("(function(){return document.body ? document.body.innerText.trim().length : -1})()", value -> {
+                          if (status != null && "0".equals(value)) status.setText("Page loaded but content is blank. " + diagnostic);
+                      });
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if(request.isForMainFrame()) failover();
+                if(request.isForMainFrame()) {
+                    diagnostic = "Network error: " + error.getDescription();
+                    failover();
+                }
+            }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel(); // Never bypass certificate verification for a login page.
+                diagnostic = "HTTPS certificate error: " + error.toString();
+                failover();
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-                if(request.isForMainFrame() && response.getStatusCode()>=400) failover();
+                if(request.isForMainFrame() && response.getStatusCode()>=500) {
+                    diagnostic = "Server HTTP " + response.getStatusCode();
+                    failover();
+                } else if(request.isForMainFrame() && response.getStatusCode()>=400 && status!=null) {
+                    status.setText("HTTP " + response.getStatusCode() + ": check login or URL");
+                }
             }
         });
         root.addView(web,new LinearLayout.LayoutParams(-1,0,1));
@@ -162,13 +197,13 @@ public class MainActivity extends Activity {
         activeIndex++;
         if (activeIndex >= servers.size()) {
             attemptDone=true;
-            status.setText("All configured servers failed. Check Settings or network connection.");
+            status.setText("All servers failed. " + diagnostic);
             web.loadDataWithBaseURL(null,"<html><body><h3>No server available</h3><p>Check your connection and server addresses.</p></body></html>","text/html","UTF-8",null);
             return;
         }
         site = servers.get(activeIndex);
         attemptDone = false;
-        status.setText("Trying server " + (activeIndex+1) + " of " + servers.size());
+        status.setText("Trying server " + (activeIndex+1) + " of " + servers.size()); diagnostic = "";
         HashMap<String,String> headers = new HashMap<>();
         if (!token.isEmpty()) headers.put("Authorization","Bearer " + token);
         web.stopLoading();
